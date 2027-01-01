@@ -33,7 +33,7 @@ input[type=range]{width:100%;accent-color:var(--g)}
    <button class="s" @click="sheet='calc'" aria-label="Калькулятор">🧮</button></div>
    <div v-if="status">{{status}}</div></div>
   <div class="panel" ref="bottom">
-   <template v-if="!frozen"><div>Вся ячейка должна быть внутри большой рамки</div>
+   <template v-if="!frozen"><div>Версия 3. Вся ячейка должна быть внутри рамки</div>
     <button @click="scan" :disabled="!ready">📷 Сканировать ячейку</button>
     <button class="red" @click="sheet='total'">Итог пар обуви</button></template>
    <template v-else><div>Нажмите на лишний квадрат, чтобы убрать. На пропущенную пару, чтобы добавить.</div>
@@ -105,12 +105,14 @@ Vue.createApp({
       found.push(b)}}
     const shoes=[];for(const b of found.sort((p,q)=>q.score-p.score))if(shoes.every(o=>overlap(o,b)<.5))shoes.push(b)
     // два соседних ботинка на одной полке = одна пара, один квадрат
-    const pairs=[]
-    for(const b of shoes.sort((p,q)=>p.x-q.x)){
-     const p=pairs.find(a=>a.n===1&&Math.abs(a.y+a.h/2-b.y-b.h/2)<b.h*.4&&b.x-a.x-a.w<b.w*.6)
-     if(!p){pairs.push({...b,n:1});continue}
-     const r=Math.max(p.x+p.w,b.x+b.w),t=Math.min(p.y,b.y),bt=Math.max(p.y+p.h,b.y+b.h)
-     Object.assign(p,{x:Math.min(p.x,b.x),y:t,w:r-Math.min(p.x,b.x),h:bt-t,n:2})}
+    const near=[]
+    shoes.forEach((a,i)=>shoes.forEach((b,j)=>{const gap=b.x-a.x-a.w
+     if(a.x<b.x&&Math.abs(a.y+a.h-b.y-b.h)<Math.max(a.h,b.h)*.35&&gap<Math.max(a.w,b.w)*.9)near.push({gap,i,j})}))
+    const used=new Set(),pairs=[]
+    for(const{i,j}of near.sort((p,q)=>p.gap-q.gap)){if(used.has(i)||used.has(j))continue
+     used.add(i).add(j);const a=shoes[i],b=shoes[j],t=Math.min(a.y,b.y)
+     pairs.push({x:a.x,y:t,w:Math.max(a.x+a.w,b.x+b.w)-a.x,h:Math.max(a.y+a.h,b.y+b.h)-t})}
+    shoes.forEach((b,i)=>used.has(i)||pairs.push(b))
     this.boxes=pairs.map(b=>({x:b.x*s+ox,y:b.y*s+oy,w:b.w*s,h:b.h*s}))
       .filter(b=>b.x>=f.x-6&&b.y>=f.y-6&&b.x+b.w<=f.x+f.w+6&&b.y+b.h<=f.y+f.h+6)
     this.status='Найдено пар: '+this.boxes.length
