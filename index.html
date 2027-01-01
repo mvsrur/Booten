@@ -6,8 +6,9 @@
 :root{--g:#13733d;--r:#c71f33;--c:#fff2db;--d:#101a14}
 *{box-sizing:border-box;margin:0;font-family:-apple-system,system-ui,sans-serif}
 body{background:var(--d);color:var(--c);overflow:hidden}
-video,.layer{position:fixed;inset:0;width:100%;height:100%}video{object-fit:cover}
-.ui{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:calc(env(safe-area-inset-top) + 8px) 12px calc(env(safe-area-inset-bottom) + 8px)}
+video,.layer,.shot{position:fixed;inset:0;width:100%;height:100%}video,.shot{object-fit:cover}
+.ui{position:fixed;inset:0;pointer-events:none;display:flex;flex-direction:column;justify-content:space-between;padding:calc(env(safe-area-inset-top) + 8px) 12px calc(env(safe-area-inset-bottom) + 8px)}
+.ui>*{pointer-events:auto}
 .panel{background:#101a14e6;border-radius:24px;padding:12px;display:grid;gap:8px}
 .row{display:flex;gap:8px;align-items:center}.row>*{flex:1}
 button,input{font-size:17px;min-height:44px;border:0;border-radius:12px;padding:0 12px}
@@ -20,21 +21,24 @@ input[type=range]{width:100%;accent-color:var(--g)}
 </style></head><body>
 <div id="app" v-cloak>
  <video ref="video" playsinline muted autoplay></video>
- <svg class="layer">
-  <rect v-for="f in frames" :x="f.x" :y="f.y" :width="f.w" :height="f.h" rx="16" fill="none" stroke="#fff2db" stroke-width="3"/>
-  <rect v-for="b in boxes" :x="b.x" :y="b.y" :width="b.w" :height="b.h" rx="6" fill="none" stroke="#3dff8b" stroke-width="2"/>
+ <canvas class="shot" ref="shot" v-show="frozen"></canvas>
+ <svg class="layer" @click="tap">
+  <rect v-if="frame" :x="frame.x" :y="frame.y" :width="frame.w" :height="frame.h" rx="16" fill="none" stroke="#fff2db" stroke-width="3"/>
+  <g v-for="(b,i) in boxes"><rect :x="b.x" :y="b.y" :width="b.w" :height="b.h" rx="6" fill="none" stroke="#3dff8b" stroke-width="3"/>
+   <text :x="b.x+3" :y="b.y+14" fill="#3dff8b" font-size="14" font-weight="700">{{i+1}}</text></g>
  </svg>
  <div class="ui">
-  <div class="panel"><div class="row"><b>Всего пар: {{total}}</b>
+  <div class="panel" ref="top"><div class="row"><b>Всего пар: {{total}}</b>
    <button v-if="hasTorch" class="s" :class="{red:torch}" @click="light" aria-label="Фонарик">🔦</button>
    <button class="s" @click="sheet='calc'" aria-label="Калькулятор">🧮</button></div>
    <div v-if="status">{{status}}</div></div>
-  <div class="panel">
-   <div class="row"><button v-for="(n,i) in ['1 ячейка','2 рядом','2 сверху']" :class="{off:mode!==i}" @click="mode=i">{{n}}</button></div>
-   <input type="range" min="0.1" max="0.34" step="0.01" v-model.number="height" aria-label="Высота рамки">
-   <div class="row"><button class="s" @click="pairs&&fix--">−</button><b style="text-align:center">В рамке: {{pairs}} пар</b><button class="s" @click="fix++">+</button></div>
-   <button @click="add" :disabled="!pairs">Добавить в итог</button>
-   <button class="red" @click="sheet='total'">Итог пар обуви</button>
+  <div class="panel" ref="bottom">
+   <template v-if="!frozen"><div>Вся ячейка должна быть внутри большой рамки</div>
+    <button @click="scan" :disabled="!ready">📷 Сканировать ячейку</button>
+    <button class="red" @click="sheet='total'">Итог пар обуви</button></template>
+   <template v-else><div>Нажмите на лишний квадрат, чтобы убрать. На пропущенную пару, чтобы добавить.</div>
+    <div class="row"><button class="off" @click="clear" :disabled="busy">Переснять</button>
+    <button @click="add" :disabled="busy||!boxes.length">Добавить {{boxes.length}} пар</button></div></template>
   </div>
  </div>
  <div class="sheet" v-if="sheet==='total'"><h2>Итого: {{total}} пар</h2>
@@ -53,28 +57,21 @@ input[type=range]{width:100%;accent-color:var(--g)}
 <script>
 ort.env.wasm.numThreads=1
 ort.env.wasm.wasmPaths='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/'
-let session,stream,history=[],version=0
+let session,stream
 const canvas=Object.assign(document.createElement('canvas'),{width:640,height:640})
 const load=()=>{try{return JSON.parse(localStorage.getItem('cells'))||[]}catch{return[]}}
 const overlap=(a,b)=>{const I=Math.max(0,Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x))*Math.max(0,Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y))
  const A=a.w*a.h,B=b.w*b.h;return I/Math.min(A,B)>.7?1:I/(A+B-I)}
 Vue.createApp({
- data:()=>({started:false,status:'',sheet:'',mode:0,height:.22,fix:0,shoes:0,boxes:[],cells:load(),torch:false,hasTorch:false,sure:false,a:'',b:'',result:'0',W:innerWidth,H:innerHeight}),
- computed:{
-  total(){return this.cells.reduce((s,n)=>s+n,0)},
-  pairs(){return Math.max(0,Math.ceil(this.shoes/2)+this.fix)},
-  frames(){const{W,H}=this,w=W*.94,h=H*this.height,x=(W-w)/2,y=H*.43
-   if(this.mode===1)return[{x,y:y-h/2,w:w/2-4,h},{x:W/2+4,y:y-h/2,w:w/2-4,h}]
-   if(this.mode===2)return[{x,y:y-h-4,w,h},{x,y:y+4,w,h}]
-   return[{x,y:y-h/2,w,h}]}
- },
- watch:{cells:{deep:true,handler(v){try{localStorage.setItem('cells',JSON.stringify(v))}catch{}}},
-  mode(){this.clear()},height(){this.clear()}},
+ data:()=>({started:false,ready:false,frozen:false,busy:false,frame:null,status:'',sheet:'',boxes:[],cells:load(),torch:false,hasTorch:false,sure:false,a:'',b:'',result:'0',W:innerWidth,H:innerHeight}),
+ computed:{total(){return this.cells.reduce((s,n)=>s+n,0)}},
+ watch:{cells:{deep:true,handler(v){try{localStorage.setItem('cells',JSON.stringify(v))}catch{}}}},
  mounted(){addEventListener('resize',()=>{this.W=innerWidth;this.H=innerHeight;this.clear()})
   document.addEventListener('visibilitychange',()=>{if(!this.started)return
    if(document.hidden){stream?.getTracks().forEach(t=>t.stop());this.torch=false}else this.camera()})},
  methods:{
-  clear(){version++;history=[];this.shoes=0;this.fix=0;this.boxes=[]},
+  clear(){if(this.busy)return;this.frozen=false;this.boxes=[];this.status='';this.$nextTick(this.fit)},
+  fit(){const y=this.$refs.top.getBoundingClientRect().bottom+8;this.frame={x:8,y,w:this.W-16,h:this.$refs.bottom.getBoundingClientRect().top-8-y}},
   async camera(){try{
     stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}})
     this.$refs.video.srcObject=stream;await this.$refs.video.play()
@@ -86,28 +83,44 @@ Vue.createApp({
     const model=new Uint8Array(await new Blob(parts).arrayBuffer())
     try{session=await ort.InferenceSession.create(model,{executionProviders:['webgpu']})}
     catch{session=await ort.InferenceSession.create(model,{executionProviders:['wasm']})}
-    this.status='';this.loop()
+    this.status='';this.ready=true;this.fit()
    }catch(e){this.status='Ошибка модели: '+e.message}},
-  async loop(){try{if(!document.hidden&&!this.sheet)await this.detect();this.status=''}catch(e){this.status='Ошибка: '+e.message}
-   setTimeout(()=>this.loop(),250)},
-  async detect(){const v=this.$refs.video,vw=v.videoWidth,vh=v.videoHeight;if(!vw)return
-   const ver=version,f=this.frames,s=Math.max(this.W/vw,this.H/vh),ox=(this.W-vw*s)/2,oy=(this.H-vh*s)/2
-   const x=Math.min(...f.map(r=>r.x))-24,y=Math.min(...f.map(r=>r.y))-24
-   const w=Math.max(...f.map(r=>r.x+r.w))+24-x,h=Math.max(...f.map(r=>r.y+r.h))+24-y,k=640/Math.max(w,h)
-   const g=canvas.getContext('2d',{willReadFrequently:true});g.fillStyle='#727272';g.fillRect(0,0,640,640)
-   g.drawImage(v,(x-ox)/s,(y-oy)/s,w/s,h/s,0,0,w*k,h*k)
-   const px=g.getImageData(0,0,640,640).data,n=409600,input=new Float32Array(n*3)
-   for(let i=0;i<n;i++)for(let c=0;c<3;c++)input[c*n+i]=px[i*4+c]/255
-   const out=(await session.run({[session.inputNames[0]]:new ort.Tensor('float32',input,[1,3,640,640])}))[session.outputNames[0]]
-   const d=out.data,N=out.dims[2],found=[]
-   for(let i=0;i<N;i++){const score=Math.max(...[60,207,253,436].map(c=>d[c*N+i]));if(score<.18)continue
-    const bw=d[2*N+i]/k,bh=d[3*N+i]/k;found.push({score,x:x+d[i]/k-bw/2,y:y+d[N+i]/k-bh/2,w:bw,h:bh})}
-   const keep=[];for(const b of found.sort((p,q)=>q.score-p.score))if(keep.every(o=>overlap(o,b)<.5))keep.push(b)
-   if(ver!==version)return
-   this.boxes=keep.filter(b=>f.some(r=>b.x>=r.x-6&&b.y>=r.y-6&&b.x+b.w<=r.x+r.w+6&&b.y+b.h<=r.y+r.h+6))
-   history=[...history,this.boxes.length].slice(-5)
-   this.shoes=[...history].sort((p,q)=>p-q)[history.length>>1]},
-  add(){this.cells.push(this.pairs);this.clear()},
+  async scan(){const v=this.$refs.video,vw=v.videoWidth,vh=v.videoHeight;if(!vw||this.busy)return
+   this.fit();const shot=this.$refs.shot;shot.width=vw;shot.height=vh;shot.getContext('2d').drawImage(v,0,0)
+   this.frozen=this.busy=true
+   try{const f=this.frame,s=Math.max(this.W/vw,this.H/vh),ox=(this.W-vw*s)/2,oy=(this.H-vh*s)/2
+    const x=(f.x-ox)/s,y=(f.y-oy)/s,w=f.w/s,h=f.h/s,side=Math.min(w,h)
+    const n=Math.max(1,Math.ceil((h-side)/(side*.7))+1),found=[]
+    const g=canvas.getContext('2d',{willReadFrequently:true})
+    for(let j=0;j<n;j++){this.status=`Считаю… ${j+1} из ${n}`;await new Promise(r=>setTimeout(r,30))
+     const ty=y+(n>1?(h-side)*j/(n-1):0),tx=x+(w-side)/2,k=640/side
+     g.drawImage(shot,tx,ty,side,side,0,0,640,640)
+     const px=g.getImageData(0,0,640,640).data,m=409600,input=new Float32Array(m*3)
+     for(let i=0;i<m;i++)for(let c=0;c<3;c++)input[c*m+i]=px[i*4+c]/255
+     const out=(await session.run({[session.inputNames[0]]:new ort.Tensor('float32',input,[1,3,640,640])}))[session.outputNames[0]]
+     const d=out.data,N=out.dims[2]
+     for(let i=0;i<N;i++){const score=Math.max(...[60,207,253,436].map(c=>d[c*N+i]));if(score<.1)continue
+      const bw=d[2*N+i]/k,bh=d[3*N+i]/k,b={score,x:tx+d[i]/k-bw/2,y:ty+d[N+i]/k-bh/2,w:bw,h:bh}
+      if((j&&b.y<ty+4)||(j<n-1&&b.y+b.h>ty+side-4))continue
+      found.push(b)}}
+    const shoes=[];for(const b of found.sort((p,q)=>q.score-p.score))if(shoes.every(o=>overlap(o,b)<.5))shoes.push(b)
+    // два соседних ботинка на одной полке = одна пара, один квадрат
+    const pairs=[]
+    for(const b of shoes.sort((p,q)=>p.x-q.x)){
+     const p=pairs.find(a=>a.n===1&&Math.abs(a.y+a.h/2-b.y-b.h/2)<b.h*.4&&b.x-a.x-a.w<b.w*.6)
+     if(!p){pairs.push({...b,n:1});continue}
+     const r=Math.max(p.x+p.w,b.x+b.w),t=Math.min(p.y,b.y),bt=Math.max(p.y+p.h,b.y+b.h)
+     Object.assign(p,{x:Math.min(p.x,b.x),y:t,w:r-Math.min(p.x,b.x),h:bt-t,n:2})}
+    this.boxes=pairs.map(b=>({x:b.x*s+ox,y:b.y*s+oy,w:b.w*s,h:b.h*s}))
+      .filter(b=>b.x>=f.x-6&&b.y>=f.y-6&&b.x+b.w<=f.x+f.w+6&&b.y+b.h<=f.y+f.h+6)
+    this.status='Найдено пар: '+this.boxes.length
+   }catch(e){this.status='Ошибка: '+e.message}
+   this.busy=false},
+  tap(e){if(!this.frozen||this.busy)return;const x=e.clientX,y=e.clientY
+   const i=this.boxes.findIndex(b=>x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h)
+   if(i>=0)this.boxes.splice(i,1);else this.boxes.push({x:x-22,y:y-16,w:44,h:32})
+   this.status='Пар в ячейке: '+this.boxes.length},
+  add(){this.cells.push(this.boxes.length);this.clear()},
   reset(){if(this.sure){this.cells=[];this.clear()}this.sure=!this.sure},
   light(){this.torch=!this.torch;stream.getVideoTracks()[0].applyConstraints({advanced:[{torch:this.torch}]}).catch(()=>this.torch=false)},
   calc(o){const x=parseFloat(this.a.replace(',','.')),y=parseFloat(this.b.replace(',','.'))
